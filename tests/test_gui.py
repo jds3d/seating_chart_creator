@@ -12,6 +12,8 @@ from unittest import mock
 
 import synthetic
 
+import corrections
+
 try:
     import tkinter as tk
     _root = tk.Tk()
@@ -112,7 +114,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.config()['cheddar_up_export'], saved)
         self.assertEqual(self.config()['downloads_folder'], self.downloads)
         self.assertTrue(os.path.isfile(saved))
-        self.assertTrue(os.path.isfile(os.path.join(self.work, 'Corrections.xlsx')))
+        self.assertTrue(os.path.isfile(corrections.event_corrections_path(self.work, saved)))
         self.assertTrue(os.path.isfile(os.path.join(self.work, 'guest_data.p')))
         names = self.outputs()
         self.assertTrue(names[0].startswith('Seating Chart_'))

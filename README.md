@@ -50,8 +50,14 @@ names and refunded or zero-quantity rows, and counts the payer when a purchase n
 After the chart is made, the log also shows how many were seated, and how many the review merged or removed.
 `python cheddar_up.py --open --wait 600` opens Cheddar Up and waits up to 10 minutes for a new one.
 
-# Corrections.xlsx
-The review window saves its answers here, and the seating program reads them each run. You can also edit it in Excel.
+# Corrections files
+Each event has its own corrections workbook in the program folder, named from the Cheddar Up export,
+for example `Corrections - TVNJC_12_5_26_Elton_John_Tribute_and_Wawa_Hoagies.xlsx`.
+A prefix such as `FOR SEATING 11-22-` and the trailing `-YYYY-MM-DD-HHMMSS-collection_summary`
+are ignored, so later downloads of the same event use the same file. A new event starts a new file;
+an older `Corrections.xlsx` is not reused for a different event.
+The review window saves its answers there, and the seating program reads them each run. You can also edit the file in Excel.
+When the program saves over an existing corrections file, it first copies the old one into `Corrections backups`.
 - Missing attendees (Payer, Person, Choice): people to seat when an order's names are incomplete. This applies when
   a payer left every attendee name blank, and also when an order (same payer email and payment date, across the
   member and non-member tabs) paid for more tickets (Net Quantity, refunded or zero rows ignored) than it names

@@ -1,10 +1,17 @@
 # -*- coding: utf-8 -*-
 """Load, save, and apply seating corrections.
 
-Corrections.xlsx is the editable copy. Each sheet is one kind of decision.
+Each event has its own workbook in the program folder, named from the
+Cheddar Up export, for example
+'Corrections - TVNJC_12_5_26_Elton_John_Tribute_and_Wawa_Hoagies.xlsx'.
+Each sheet is one kind of decision. An older Corrections.xlsx is not
+reused for a different event.
 """
 
+import datetime
 import os
+import re
+import shutil
 from contextlib import contextmanager
 
 from openpyxl import Workbook, load_workbook
@@ -13,6 +20,13 @@ from openpyxl.styles import Font, PatternFill
 import utils
 
 CORRECTIONS_WORKBOOK = 'Corrections.xlsx'
+CORRECTIONS_BACKUPS_FOLDER = 'Corrections backups'
+
+# Cheddar Up collection summaries end in -YYYY-MM-DD-HHMMSS-collection_summary.
+_EVENT_SUFFIX = re.compile(
+    r'(?:-\d{4}-\d{2}-\d{2}-\d{6})?-collection_summary$',
+    re.IGNORECASE,
+)
 
 _HEADER_FILL = PatternFill('solid', fgColor='1F4E79')
 _HEADER_FONT = Font(bold=True, color='FFFFFF')
@@ -30,7 +44,57 @@ _SHEETS = {
 
 
 def corrections_path(folder):
+    """Legacy path for Corrections.xlsx in folder."""
     return os.path.join(folder, CORRECTIONS_WORKBOOK)
+
+
+def event_corrections_name(export_path):
+    """Workbook name for the event in a Cheddar Up export path.
+
+    A prefix before TVNJC_ is dropped, and a trailing
+    -YYYY-MM-DD-HHMMSS-collection_summary (or just -collection_summary)
+    is dropped, so later downloads of the same event share one file.
+    Other exports use the file stem after that suffix is removed.
+    """
+    stem = os.path.splitext(os.path.basename(export_path or ''))[0].strip()
+    marker = 'TVNJC_'
+    found = stem.upper().find(marker)
+    if found >= 0:
+        stem = stem[found:]
+    stem = _EVENT_SUFFIX.sub('', stem).strip()
+    if not stem:
+        stem = 'event'
+    return 'Corrections - {}.xlsx'.format(stem)
+
+
+def event_corrections_path(folder, export_path):
+    """Full path of the event corrections workbook in folder."""
+    return os.path.join(folder, event_corrections_name(export_path))
+
+
+def backup_corrections(path):
+    """Copy an existing corrections workbook into the backups folder.
+
+    The copy is named '<same name minus .xlsx> backup YYYY-MM-DD HHMM.xlsx'.
+    Returns the backup path, or None if there was nothing to copy.
+    """
+    if not path or not os.path.isfile(path):
+        return None
+    folder = os.path.join(os.path.dirname(os.path.abspath(path)), CORRECTIONS_BACKUPS_FOLDER)
+    os.makedirs(folder, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    stamp = datetime.datetime.now().strftime('%Y-%m-%d %H%M')
+    dest = os.path.join(folder, '{} backup {}.xlsx'.format(stem, stamp))
+    if os.path.isfile(dest):
+        suffix = 2
+        while True:
+            candidate = os.path.join(folder, '{} backup {} {}.xlsx'.format(stem, stamp, suffix))
+            if not os.path.isfile(candidate):
+                dest = candidate
+                break
+            suffix += 1
+    shutil.copy2(path, dest)
+    return dest
 
 
 def load_corrections(path):
@@ -62,11 +126,21 @@ def load_corrections(path):
 
 
 def save_corrections(path, state, previous):
+    extras = _extra_column_snapshot(path)
+    unknown_sheets = _unknown_sheet_snapshot(path)
+    if path and os.path.isfile(path):
+        backup_corrections(path)
+
     workbook = Workbook()
     notes = workbook.active
     notes.title = 'Read me'
     lines = [
         'Seating Chart Creator saves decisions in this workbook.',
+        'This file is named after the Cheddar Up event, for example '
+        "'Corrections - TVNJC_12_5_26_Elton_John_Tribute_and_Wawa_Hoagies.xlsx'.",
+        'Each event has its own file in the program folder. A new event starts a new file.',
+        'When this file is saved again, the previous copy is stored in the '
+        "'Corrections backups' folder.",
         'You can edit the sheets in Excel. Leave the header row in place.',
         'Separate more than one guest with a semicolon.',
         'Put yes in a Skip column when the text is not a seating request.',
@@ -96,16 +170,36 @@ def save_corrections(path, state, previous):
     }
     for key, (title, headers) in _SHEETS.items():
         worksheet = workbook.create_sheet(title)
-        for column, header in enumerate(headers, 1):
+        extra_headers, stored = extras.get(title, ([], []))
+        all_headers = list(headers) + list(extra_headers)
+        for column, header in enumerate(all_headers, 1):
             cell = worksheet.cell(1, column, header)
             cell.fill = _HEADER_FILL
             cell.font = _HEADER_FONT
             worksheet.column_dimensions[utils_column(column)].width = 36 if column == 1 else 42
+        unused = list(stored)
         for row_number, values in enumerate(tables[key], 2):
             for column, value in enumerate(values, 1):
                 worksheet.cell(row_number, column, value)
+            key_vals = tuple(utils._as_text(value) for value in values)
+            for index, (old_key, old_extra) in enumerate(unused):
+                if old_key == key_vals:
+                    for offset, value in enumerate(old_extra):
+                        worksheet.cell(row_number, len(headers) + 1 + offset, value)
+                    unused.pop(index)
+                    break
         worksheet.freeze_panes = 'A2'
-        worksheet.auto_filter.ref = 'A1:{}1'.format(utils_column(len(headers)))
+        worksheet.auto_filter.ref = 'A1:{}1'.format(utils_column(len(all_headers)))
+    for title, rows, widths, freeze in unknown_sheets:
+        worksheet = workbook.create_sheet(title)
+        for row_number, row in enumerate(rows, 1):
+            for column, value in enumerate(row, 1):
+                worksheet.cell(row_number, column, value)
+        for letter, width in widths.items():
+            if width is not None:
+                worksheet.column_dimensions[letter].width = width
+        if freeze:
+            worksheet.freeze_panes = freeze
     workbook.save(path)
 
 
@@ -808,6 +902,77 @@ def _pair_rows(state, previous):
         if key not in seen:
             rows.append((row['Kind'], row['Left as written'], row['Right as written'], row['Left guests'], row['Right guests'], row['Skip']))
     return rows
+
+
+def _managed_sheet_titles():
+    titles = {'Read me'}
+    titles.update(title for title, _headers in _SHEETS.values())
+    return titles
+
+
+def _extra_column_snapshot(path):
+    """Extra columns on known sheets, keyed so a later save can write them back."""
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        workbook = load_workbook(path, data_only=True)
+    except (OSError, PermissionError, ValueError):
+        return {}
+    try:
+        return _read_extra_columns(workbook)
+    finally:
+        workbook.close()
+
+
+def _read_extra_columns(workbook):
+    found = {}
+    for _key, (title, headers) in _SHEETS.items():
+        if title not in workbook.sheetnames:
+            continue
+        rows = workbook[title].iter_rows(values_only=True)
+        header = [utils._as_text(cell) for cell in next(rows, [])]
+        extra_headers = [name for name in header if name and name not in headers]
+        index = {name: position for position, name in enumerate(header)}
+        if not extra_headers or any(name not in index for name in headers):
+            continue
+        stored = []
+        for row in rows:
+            key_vals = tuple(_cell(row, index[name]) for name in headers)
+            extra_vals = tuple(_cell(row, index[name]) for name in extra_headers)
+            if any(key_vals) or any(extra_vals):
+                stored.append((key_vals, extra_vals))
+        found[title] = (extra_headers, stored)
+    return found
+
+
+def _unknown_sheet_snapshot(path):
+    """Sheets this program does not manage, such as a Revision log."""
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        workbook = load_workbook(path)
+    except (OSError, PermissionError, ValueError):
+        return []
+    try:
+        return _read_unknown_sheets(workbook)
+    finally:
+        workbook.close()
+
+
+def _read_unknown_sheets(workbook):
+    found = []
+    known = _managed_sheet_titles()
+    for title in workbook.sheetnames:
+        if title in known:
+            continue
+        worksheet = workbook[title]
+        rows = [list(row) for row in worksheet.iter_rows(values_only=True)]
+        widths = {
+            letter: dim.width
+            for letter, dim in worksheet.column_dimensions.items()
+        }
+        found.append((title, rows, widths, worksheet.freeze_panes))
+    return found
 
 
 def _cell(row, index):

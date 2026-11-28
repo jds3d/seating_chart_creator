@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Window for checking warnings and saving corrections."""
 
+import os
+
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -37,7 +39,9 @@ class ReviewDialog(tk.Toplevel):
             text=(
                 'One warning is shown at a time. '
                 'These people are correct, or Skip for now, moves to the next one. '
-                'Confirmed answers are saved in Corrections.xlsx, which you can also edit in Excel.'
+                'Confirmed answers are saved in {}, which you can also edit in Excel.'.format(
+                    os.path.basename(path) or 'the corrections workbook'
+                )
             ),
         ).grid(row=0, column=0, columnspan=2, sticky='ew', padx=16, pady=(16, 8))
 
@@ -87,7 +91,9 @@ class ReviewDialog(tk.Toplevel):
         if self.loaded is None:
             messagebox.showerror(
                 'Corrections',
-                'Corrections.xlsx is open in Excel. Close it, then create the seating chart again.',
+                '{} is open in Excel. Close it, then create the seating chart again.'.format(
+                    os.path.basename(self.path) or 'The corrections file'
+                ),
                 parent=self.master,
             )
             self.destroy()
@@ -804,7 +810,9 @@ class ReviewDialog(tk.Toplevel):
         except PermissionError:
             messagebox.showerror(
                 'Corrections',
-                'Corrections.xlsx is open in Excel. Close it, then save again.',
+                '{} is open in Excel. Close it, then save again.'.format(
+                    os.path.basename(self.path) or 'The corrections file'
+                ),
                 parent=self,
             )
             return False

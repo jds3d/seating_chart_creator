@@ -541,7 +541,18 @@ class App(ttk.Frame):
                     self._log('\n' + '\n'.join(utils.headcount_lines(counts)) + '\n\n')
                     self._set_cursor(False)
                     self._log('Check each warning. A guess is not used until you confirm it.\n')
-                    corrections_file = os.path.join(APP_DIR, corrections.CORRECTIONS_WORKBOOK)
+                    corrections_file = corrections.event_corrections_path(APP_DIR, path)
+                    if not os.path.isfile(corrections_file):
+                        legacy = os.path.join(APP_DIR, corrections.CORRECTIONS_WORKBOOK)
+                        if os.path.isfile(legacy):
+                            self._log(
+                                'Starting a new corrections file for this event: {}. '
+                                'Not reusing the older {}.\n'.format(
+                                    os.path.basename(corrections_file),
+                                    corrections.CORRECTIONS_WORKBOOK,
+                                )
+                            )
+                    self._log('Using corrections file {}.\n'.format(corrections_file))
                     if not review.ask_review(self.winfo_toplevel(), book, corrections_file):
                         self._log('Cancelled. No seating chart was written.\n')
                         self.status_var.set('Cancelled. No files were written.')

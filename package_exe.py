@@ -5,7 +5,7 @@ From this project folder:
 
     python package_exe.py
 
-The exe is written next to Requests.xlsx and Corrections.xlsx.
+The exe is written next to Requests.xlsx and the event corrections workbooks.
 Those workbooks stay where they are, so a git pull can replace the exe
 without resetting corrections. Charts are written to output\\.
 """
@@ -33,8 +33,9 @@ You can still click Browse to pick a Cheddar Up file yourself. The window keeps 
 Finished seating charts and table rosters are saved in the output folder.
 
 When a name or seatmate request needs a decision, the window asks you to fix it.
-Those answers are saved in Corrections.xlsx, in this same folder. You can edit that file in Excel.
-Updating the program does not replace Corrections.xlsx, Requests.xlsx, or the saved Cheddar Up file.
+Those answers are saved in a corrections workbook named after the event, in this same folder, for example "Corrections - TVNJC_12_5_26_Elton_John_Tribute_and_Wawa_Hoagies.xlsx". You can edit that file in Excel. A new event gets its own file.
+An order that paid for more tickets than it has names is also asked about, and the Names sheet can rename a misspelled full name.
+Updating the program does not replace your corrections files, Requests.xlsx, or the saved Cheddar Up file.
 
 To get a newer program, close Seating Chart Creator, then update this folder with git pull.
 Then double-click the exe again.
@@ -129,7 +130,7 @@ def main():
     _place_exe(exe_path)
     print()
     print('Ready: {}'.format(EXE_PATH))
-    print('Commit that exe. A git pull replaces it and leaves Corrections.xlsx and Requests.xlsx alone.')
+    print('Commit that exe. A git pull replaces it and leaves corrections workbooks and Requests.xlsx alone.')
 
 
 if __name__ == '__main__':
