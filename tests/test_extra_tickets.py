@@ -152,6 +152,50 @@ class ExtraTicketTests(unittest.TestCase):
         self.assertEqual([(row['As written'], row['Correct name']) for row in saved['names']],
                          [('Drbra Carosells', 'Debra Carosella')])
 
+    def test_missing_rows_without_an_order_are_added_as_walk_ins(self):
+        # Kurt Garcia's order is refunded, so he is not on the guest list until added here.
+        book, state = self.run_corrections(missing=[
+            ('Kurt Garcia', 'Kurt Garcia', 'Beef'),
+            ('Kurt Garcia', 'Wanda West', 'Tuna'),
+            ('Sarah Lone', 'Sarah Lone', 'Roast Beef'),
+        ])
+        self.assertEqual(state['missing']['Kurt Garcia']['kind'], 'added')
+        self.assertEqual(state['missing']['Sarah Lone']['kind'], 'added')
+        self.assertIn('Kurt Garcia', book.guests)
+        self.assertIn('Wanda West', book.guests)
+        self.assertIn('Sarah Lone', book.guests)
+        self.assertEqual(book.extra['Wanda West'], 'Tuna')
+        self.assertEqual(book.extra['Sarah Lone'], 'Roast Beef')
+        self.assertEqual(book.guests['Kurt Garcia'], {'Kurt Garcia', 'Wanda West'})
+        self.assertEqual(book.guests['Sarah Lone'], {'Sarah Lone'})
+        self.assertNotIn('Kurt Garcia', book.guests['Sarah Lone'])
+
+    def test_added_walk_in_resolves_a_seatmate_request(self):
+        book, state = self.run_corrections(missing=[('Ricki Rodkin', 'Ricki Rodkin', 'Tuna')])
+        self.assertIn('Ricki Rodkin', book.guests)
+        self.assertIn('Ricki Rodkin', book.guests['Gail Gray'])
+        self.assertNotIn('Finish the seatmate request "RICKI RODKIN".', corrections.validate(book, state))
+
+    def test_seatmate_row_not_in_the_export_still_links_people(self):
+        book, state = self.run_corrections(seatmates=[
+            ('Walk-in party', 'Ken Abel; Sarah Lone', ''),
+        ], missing=[('Sarah Lone', 'Sarah Lone', 'Turkey')])
+        self.assertIn('Sarah Lone', book.guests)
+        self.assertIn('Ken Abel', book.guests['Sarah Lone'])
+        self.assertIn('Sarah Lone', book.guests['Ken Abel'])
+        self.assertNotIn('Finish the seatmate request "Walk-in party".', corrections.validate(book, state))
+
+    def test_saving_keeps_added_walk_in_rows(self):
+        book = self.read()
+        loaded = corrections.load_corrections(self.corrections_file(
+            missing=[('Sarah Lone', 'Sarah Lone', 'Turkey')]))
+        state = corrections.build_state(book, loaded)
+        path = os.path.join(self.work, 'Saved-added.xlsx')
+        corrections.save_corrections(path, state, loaded)
+        saved = corrections.load_corrections(path)
+        self.assertEqual([(row['Payer'], row['Person'], row['Choice']) for row in saved['missing']],
+                         [('Sarah Lone', 'Sarah Lone', 'Turkey')])
+
 
 if __name__ == '__main__':
     unittest.main()

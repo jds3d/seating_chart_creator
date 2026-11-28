@@ -147,6 +147,8 @@ def save_corrections(path, state, previous):
         'Missing attendees: one row per person who should be seated when a payer left the names blank.',
         'Missing attendees, also: when an order paid for more tickets than it names people, one row per extra person '
         '(Payer, Person, Choice). Those people join the people already named on that order.',
+        'Missing attendees, also: a Payer who has no matching paid order is added as a walk-in guest '
+        '(for cash payments, refunded orders that are still attending, or people with no Cheddar Up ticket).',
         'Names: replace a short name with the full name, or correct a full name as written in Cheddar Up '
         '(for example a misspelling). Matching ignores case, periods, commas and text in parentheses.',
         'Emails and Meal choices: the value to keep.',
@@ -538,6 +540,29 @@ def _build_missing(book, loaded):
             'extra': order['extra'],
             'tickets': order['tickets'],
         }
+    used = {utils._key(name) for name in items}
+    for key, rows in saved.items():
+        if key in used:
+            continue
+        payer = utils._person_name(rows[0]['Payer'])
+        people = []
+        for row in rows:
+            name = utils._person_name(row['Person'])
+            if not name:
+                continue
+            people.append({'name': name, 'choice': row['Choice']})
+        if not payer or not people:
+            continue
+        items[payer] = {
+            'payer': payer,
+            'email': '',
+            'choices': [person['choice'] for person in people if person['choice']],
+            'people': people,
+            'decided': True,
+            'kind': 'added',
+            'named': [],
+            'extra': 0,
+        }
     return items
 
 
@@ -715,6 +740,23 @@ def _build_seatmates(book, loaded):
         else:
             item = _seatmate_guess(book, raw, grouped[raw], [])
         items[raw] = item
+    for raw, row in saved.items():
+        if raw in items:
+            continue
+        sit_with = _split_names(row['Sit with'])
+        skip = _is_yes(row['Skip'])
+        if not raw and not sit_with and not skip:
+            continue
+        items[raw] = {
+            'raw': raw,
+            'asked_by': [],
+            'sit_with': sit_with,
+            'skip': skip,
+            'parts': [],
+            'decided': True,
+            'touched': True,
+            'from_file': True,
+        }
     return items
 
 
