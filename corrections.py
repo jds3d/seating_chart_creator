@@ -40,6 +40,7 @@ _SHEETS = {
     'duplicates': ('Duplicates', ['Name', 'Same as']),
     'seatmates': ('Seatmates', ['Written as', 'Sit with', 'Skip']),
     'pairs': ('Request pairs', ['Kind', 'Left as written', 'Right as written', 'Left guests', 'Right guests', 'Skip']),
+    'splits': ('Table splits', ['Group', 'Table A', 'Table B']),
 }
 
 
@@ -155,6 +156,10 @@ def save_corrections(path, state, previous):
         'Seatmates: who a written request should sit with.',
         'Request pairs: how a row from the requests workbook should be matched.',
         'Duplicates: put the name to keep in Same as. Leave Same as blank to keep both people.',
+        'Table splits: one row splits a big group into two tables. List the people for each table in Table A and '
+        'Table B. Anyone in Table A sits with the rest of Table A, anyone in Table B sits with the rest of Table B, '
+        'and the two tables are never put together, even when a purchase or a request would join them (for example '
+        'couples who should sit apart).',
     ]
     for row, line in enumerate(lines, 1):
         notes.cell(row, 1, line)
@@ -169,6 +174,7 @@ def save_corrections(path, state, previous):
         'duplicates': _duplicate_rows(state, previous),
         'seatmates': _seatmate_rows(state, previous),
         'pairs': _pair_rows(state, previous),
+        'splits': _split_rows(state, previous),
     }
     for key, (title, headers) in _SHEETS.items():
         worksheet = workbook.create_sheet(title)
@@ -216,6 +222,7 @@ def build_state(book, loaded):
         'duplicates': _build_duplicates(book, loaded),
         'seatmates': _build_seatmates(book, loaded),
         'pairs': _build_pairs(book, loaded),
+        'splits': _build_splits(loaded),
     }
     return state
 
@@ -349,6 +356,13 @@ def validate(book, state):
         for name in item['sit_with']:
             if utils._key(name) not in known:
                 errors.append('"{}" is not on the guest list. Add that person under Missing attendees, or choose someone else.'.format(name))
+    for item in state.get('splits', []):
+        if not item['a'] or not item['b']:
+            errors.append('Table split "{}" needs people in both Table A and Table B.'.format(item['group']))
+            continue
+        for name in item['a'] + item['b']:
+            if utils._key(name) not in known:
+                errors.append('"{}" in table split "{}" is not on the guest list.'.format(name, item['group']))
     for item in state['pairs'].values():
         if not item['decided']:
             errors.append('Match the request "{}" / "{}".'.format(item['left'], item['right']))
@@ -372,6 +386,7 @@ def apply_all(book, state):
     _apply_unclaimed(book, state)
     _apply_seatmates(book, state)
     _apply_pairs(book, state)
+    _apply_splits(book, state)
 
 
 def _apply_duplicates(book, state):
@@ -475,6 +490,53 @@ def _apply_seatmates(book, state):
                 if note_key not in book._applied_keys:
                     book._applied_keys.add(note_key)
                     book.applied_seatmates.append((raw, guest, utils._key(guest) != utils._key(raw)))
+
+
+def _build_splits(loaded):
+    items = []
+    for row in loaded.get('splits', []):
+        side_a = _split_names(row['Table A'])
+        side_b = _split_names(row['Table B'])
+        if not side_a and not side_b:
+            continue
+        items.append({'group': row['Group'], 'a': side_a, 'b': side_b})
+    return items
+
+
+def _split_rows(state, previous):
+    return [[item['group'], '; '.join(item['a']), '; '.join(item['b'])] for item in state.get('splits', [])]
+
+
+def _apply_splits(book, state):
+    """Seat two halves of a big group at separate tables.
+
+    Each half sits together. Every link between the halves is cut, and an
+    antirequest keeps them apart if tables are combined later.
+    """
+    book.applied_splits = []
+    for item in state.get('splits', []):
+        side_a = []
+        for name in item['a']:
+            canonical = book.by_key.get(utils._key(name))
+            if canonical and canonical not in side_a:
+                side_a.append(canonical)
+        side_b = []
+        for name in item['b']:
+            canonical = book.by_key.get(utils._key(name))
+            if canonical and canonical not in side_b and canonical not in side_a:
+                side_b.append(canonical)
+        if not side_a or not side_b:
+            continue
+        set_a, set_b = set(side_a), set(side_b)
+        for person in side_a:
+            book.guests[person] = (book.guests[person] - set_b) | set_a
+        for person in side_b:
+            book.guests[person] = (book.guests[person] - set_a) | set_b
+        for left in side_a:
+            for right in side_b:
+                book.anti.setdefault(left, set()).add(right)
+                book.anti.setdefault(right, set()).add(left)
+        book.applied_splits.append((item['group'], side_a, side_b))
 
 
 def _apply_pairs(book, state):
