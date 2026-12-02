@@ -1,10 +1,17 @@
 # -*- coding: utf-8 -*-
 """Load, save, and apply seating corrections.
 
-Corrections.xlsx is the editable copy. Each sheet is one kind of decision.
+Each event has its own workbook in the program folder, named from the
+Cheddar Up export, for example
+'Corrections - TVNJC_12_5_26_Elton_John_Tribute_and_Wawa_Hoagies.xlsx'.
+Each sheet is one kind of decision. An older Corrections.xlsx is not
+reused for a different event.
 """
 
+import datetime
 import os
+import re
+import shutil
 from contextlib import contextmanager
 
 from openpyxl import Workbook, load_workbook
@@ -13,6 +20,13 @@ from openpyxl.styles import Font, PatternFill
 import utils
 
 CORRECTIONS_WORKBOOK = 'Corrections.xlsx'
+CORRECTIONS_BACKUPS_FOLDER = 'Corrections backups'
+
+# Cheddar Up collection summaries end in -YYYY-MM-DD-HHMMSS-collection_summary.
+_EVENT_SUFFIX = re.compile(
+    r'(?:-\d{4}-\d{2}-\d{2}-\d{6})?-collection_summary$',
+    re.IGNORECASE,
+)
 
 _HEADER_FILL = PatternFill('solid', fgColor='1F4E79')
 _HEADER_FONT = Font(bold=True, color='FFFFFF')
@@ -26,11 +40,62 @@ _SHEETS = {
     'duplicates': ('Duplicates', ['Name', 'Same as']),
     'seatmates': ('Seatmates', ['Written as', 'Sit with', 'Skip']),
     'pairs': ('Request pairs', ['Kind', 'Left as written', 'Right as written', 'Left guests', 'Right guests', 'Skip']),
+    'splits': ('Table splits', ['Group', 'Table A', 'Table B']),
 }
 
 
 def corrections_path(folder):
+    """Legacy path for Corrections.xlsx in folder."""
     return os.path.join(folder, CORRECTIONS_WORKBOOK)
+
+
+def event_corrections_name(export_path):
+    """Workbook name for the event in a Cheddar Up export path.
+
+    A prefix before TVNJC_ is dropped, and a trailing
+    -YYYY-MM-DD-HHMMSS-collection_summary (or just -collection_summary)
+    is dropped, so later downloads of the same event share one file.
+    Other exports use the file stem after that suffix is removed.
+    """
+    stem = os.path.splitext(os.path.basename(export_path or ''))[0].strip()
+    marker = 'TVNJC_'
+    found = stem.upper().find(marker)
+    if found >= 0:
+        stem = stem[found:]
+    stem = _EVENT_SUFFIX.sub('', stem).strip()
+    if not stem:
+        stem = 'event'
+    return 'Corrections - {}.xlsx'.format(stem)
+
+
+def event_corrections_path(folder, export_path):
+    """Full path of the event corrections workbook in folder."""
+    return os.path.join(folder, event_corrections_name(export_path))
+
+
+def backup_corrections(path):
+    """Copy an existing corrections workbook into the backups folder.
+
+    The copy is named '<same name minus .xlsx> backup YYYY-MM-DD HHMM.xlsx'.
+    Returns the backup path, or None if there was nothing to copy.
+    """
+    if not path or not os.path.isfile(path):
+        return None
+    folder = os.path.join(os.path.dirname(os.path.abspath(path)), CORRECTIONS_BACKUPS_FOLDER)
+    os.makedirs(folder, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    stamp = datetime.datetime.now().strftime('%Y-%m-%d %H%M')
+    dest = os.path.join(folder, '{} backup {}.xlsx'.format(stem, stamp))
+    if os.path.isfile(dest):
+        suffix = 2
+        while True:
+            candidate = os.path.join(folder, '{} backup {} {}.xlsx'.format(stem, stamp, suffix))
+            if not os.path.isfile(candidate):
+                dest = candidate
+                break
+            suffix += 1
+    shutil.copy2(path, dest)
+    return dest
 
 
 def load_corrections(path):
@@ -62,20 +127,39 @@ def load_corrections(path):
 
 
 def save_corrections(path, state, previous):
+    extras = _extra_column_snapshot(path)
+    unknown_sheets = _unknown_sheet_snapshot(path)
+    if path and os.path.isfile(path):
+        backup_corrections(path)
+
     workbook = Workbook()
     notes = workbook.active
     notes.title = 'Read me'
     lines = [
         'Seating Chart Creator saves decisions in this workbook.',
+        'This file is named after the Cheddar Up event, for example '
+        "'Corrections - TVNJC_12_5_26_Elton_John_Tribute_and_Wawa_Hoagies.xlsx'.",
+        'Each event has its own file in the program folder. A new event starts a new file.',
+        'When this file is saved again, the previous copy is stored in the '
+        "'Corrections backups' folder.",
         'You can edit the sheets in Excel. Leave the header row in place.',
         'Separate more than one guest with a semicolon.',
         'Put yes in a Skip column when the text is not a seating request.',
         'Missing attendees: one row per person who should be seated when a payer left the names blank.',
-        'Names: replace a short name with the full name.',
+        'Missing attendees, also: when an order paid for more tickets than it names people, one row per extra person '
+        '(Payer, Person, Choice). Those people join the people already named on that order.',
+        'Missing attendees, also: a Payer who has no matching paid order is added as a walk-in guest '
+        '(for cash payments, refunded orders that are still attending, or people with no Cheddar Up ticket).',
+        'Names: replace a short name with the full name, or correct a full name as written in Cheddar Up '
+        '(for example a misspelling). Matching ignores case, periods, commas and text in parentheses.',
         'Emails and Meal choices: the value to keep.',
         'Seatmates: who a written request should sit with.',
         'Request pairs: how a row from the requests workbook should be matched.',
         'Duplicates: put the name to keep in Same as. Leave Same as blank to keep both people.',
+        'Table splits: one row splits a big group into two tables. List the people for each table in Table A and '
+        'Table B. Anyone in Table A sits with the rest of Table A, anyone in Table B sits with the rest of Table B, '
+        'and the two tables are never put together, even when a purchase or a request would join them (for example '
+        'couples who should sit apart).',
     ]
     for row, line in enumerate(lines, 1):
         notes.cell(row, 1, line)
@@ -90,40 +174,63 @@ def save_corrections(path, state, previous):
         'duplicates': _duplicate_rows(state, previous),
         'seatmates': _seatmate_rows(state, previous),
         'pairs': _pair_rows(state, previous),
+        'splits': _split_rows(state, previous),
     }
     for key, (title, headers) in _SHEETS.items():
         worksheet = workbook.create_sheet(title)
-        for column, header in enumerate(headers, 1):
+        extra_headers, stored = extras.get(title, ([], []))
+        all_headers = list(headers) + list(extra_headers)
+        for column, header in enumerate(all_headers, 1):
             cell = worksheet.cell(1, column, header)
             cell.fill = _HEADER_FILL
             cell.font = _HEADER_FONT
             worksheet.column_dimensions[utils_column(column)].width = 36 if column == 1 else 42
+        unused = list(stored)
         for row_number, values in enumerate(tables[key], 2):
             for column, value in enumerate(values, 1):
                 worksheet.cell(row_number, column, value)
+            key_vals = tuple(utils._as_text(value) for value in values)
+            for index, (old_key, old_extra) in enumerate(unused):
+                if old_key == key_vals:
+                    for offset, value in enumerate(old_extra):
+                        worksheet.cell(row_number, len(headers) + 1 + offset, value)
+                    unused.pop(index)
+                    break
         worksheet.freeze_panes = 'A2'
-        worksheet.auto_filter.ref = 'A1:{}1'.format(utils_column(len(headers)))
+        worksheet.auto_filter.ref = 'A1:{}1'.format(utils_column(len(all_headers)))
+    for title, rows, widths, freeze in unknown_sheets:
+        worksheet = workbook.create_sheet(title)
+        for row_number, row in enumerate(rows, 1):
+            for column, value in enumerate(row, 1):
+                worksheet.cell(row_number, column, value)
+        for letter, width in widths.items():
+            if width is not None:
+                worksheet.column_dimensions[letter].width = width
+        if freeze:
+            worksheet.freeze_panes = freeze
     workbook.save(path)
 
 
 def build_state(book, loaded):
+    missing = _build_missing(book, loaded)
     state = {
-        'missing': _build_missing(book, loaded),
+        'missing': missing,
         'names': _build_names(book, loaded),
         'emails': _build_emails(book, loaded),
         'choices': _build_simple_conflicts(book.choice_conflicts, loaded.get('choices', []), 'Choice'),
-        'unclaimed': _build_unclaimed(book, loaded),
+        'unclaimed': _build_unclaimed(book, loaded, skip=_short_payers(missing)),
         'duplicates': _build_duplicates(book, loaded),
         'seatmates': _build_seatmates(book, loaded),
         'pairs': _build_pairs(book, loaded),
+        'splits': _build_splits(loaded),
     }
     return state
 
 
 def section_defs(state):
     titles = [
-        ('missing', 'No attendee names'),
-        ('names', 'Names without a last name'),
+        ('missing', 'Missing attendees'),
+        ('names', 'Names to correct'),
         ('emails', 'Two emails'),
         ('choices', 'Two meal choices'),
         ('unclaimed', 'Choices with no name'),
@@ -165,7 +272,7 @@ def preview_names(book, state):
         for name in entered:
             names.add(name)
         payer_key = utils._key(payer)
-        if payer_key in book.placeholder_keys and payer_key not in book.real_name_keys:
+        if item.get('kind') != 'short' and payer_key in book.placeholder_keys and payer_key not in book.real_name_keys:
             if not any(utils._key(name) == payer_key for name in entered):
                 names = {name for name in names if utils._key(name) != payer_key}
     for pair, item in state['duplicates'].items():
@@ -248,7 +355,14 @@ def validate(book, state):
             continue
         for name in item['sit_with']:
             if utils._key(name) not in known:
-                errors.append('"{}" is not on the guest list. Add that person under No attendee names, or choose someone else.'.format(name))
+                errors.append('"{}" is not on the guest list. Add that person under Missing attendees, or choose someone else.'.format(name))
+    for item in state.get('splits', []):
+        if not item['a'] or not item['b']:
+            errors.append('Table split "{}" needs people in both Table A and Table B.'.format(item['group']))
+            continue
+        for name in item['a'] + item['b']:
+            if utils._key(name) not in known:
+                errors.append('"{}" in table split "{}" is not on the guest list.'.format(name, item['group']))
     for item in state['pairs'].values():
         if not item['decided']:
             errors.append('Match the request "{}" / "{}".'.format(item['left'], item['right']))
@@ -272,6 +386,7 @@ def apply_all(book, state):
     _apply_unclaimed(book, state)
     _apply_seatmates(book, state)
     _apply_pairs(book, state)
+    _apply_splits(book, state)
 
 
 def _apply_duplicates(book, state):
@@ -295,7 +410,7 @@ def _apply_missing(book, state):
     for payer, item in state['missing'].items():
         if not item.get('decided'):
             continue
-        email = ''
+        email = item.get('email', '')
         for issue in book.missing_attendees:
             if utils._key(issue['payer']) == utils._key(payer):
                 email = issue['email']
@@ -310,6 +425,12 @@ def _apply_missing(book, state):
                 book.set_choice(canonical, person['choice'])
             if canonical not in people:
                 people.append(canonical)
+        if item.get('kind') == 'short':
+            # The order already names some people. The new ones join that party.
+            named = [book.by_key[utils._key(name)] for name in item.get('named', []) if utils._key(name) in book.by_key]
+            if len(people) + len(named) > 1:
+                book.link_party(named + [person for person in people if person not in named])
+            continue
         if len(people) > 1:
             book.link_party(people)
         payer_key = utils._key(payer)
@@ -371,6 +492,53 @@ def _apply_seatmates(book, state):
                     book.applied_seatmates.append((raw, guest, utils._key(guest) != utils._key(raw)))
 
 
+def _build_splits(loaded):
+    items = []
+    for row in loaded.get('splits', []):
+        side_a = _split_names(row['Table A'])
+        side_b = _split_names(row['Table B'])
+        if not side_a and not side_b:
+            continue
+        items.append({'group': row['Group'], 'a': side_a, 'b': side_b})
+    return items
+
+
+def _split_rows(state, previous):
+    return [[item['group'], '; '.join(item['a']), '; '.join(item['b'])] for item in state.get('splits', [])]
+
+
+def _apply_splits(book, state):
+    """Seat two halves of a big group at separate tables.
+
+    Each half sits together. Every link between the halves is cut, and an
+    antirequest keeps them apart if tables are combined later.
+    """
+    book.applied_splits = []
+    for item in state.get('splits', []):
+        side_a = []
+        for name in item['a']:
+            canonical = book.by_key.get(utils._key(name))
+            if canonical and canonical not in side_a:
+                side_a.append(canonical)
+        side_b = []
+        for name in item['b']:
+            canonical = book.by_key.get(utils._key(name))
+            if canonical and canonical not in side_b and canonical not in side_a:
+                side_b.append(canonical)
+        if not side_a or not side_b:
+            continue
+        set_a, set_b = set(side_a), set(side_b)
+        for person in side_a:
+            book.guests[person] = (book.guests[person] - set_b) | set_a
+        for person in side_b:
+            book.guests[person] = (book.guests[person] - set_a) | set_b
+        for left in side_a:
+            for right in side_b:
+                book.anti.setdefault(left, set()).add(right)
+                book.anti.setdefault(right, set()).add(left)
+        book.applied_splits.append((item['group'], side_a, side_b))
+
+
 def _apply_pairs(book, state):
     for item in state['pairs'].values():
         if item.get('decided'):
@@ -406,8 +574,81 @@ def _build_missing(book, loaded):
             'choices': list(issue['choices']),
             'people': people,
             'decided': decided,
+            'kind': 'blank',
+            'named': [],
+            'extra': 0,
+        }
+    for order in _short_order_issues(book):
+        payer = utils._person_name(order['payer'])
+        if utils._key(payer) in {utils._key(name) for name in items}:
+            continue
+        rows = saved.get(utils._key(payer))
+        if rows:
+            people = [{'name': utils._person_name(row['Person']), 'choice': row['Choice']} for row in rows]
+            decided = True
+        else:
+            choices = order['choices']
+            people = [{'name': '', 'choice': choices[index] if index < len(choices) else ''}
+                      for index in range(max(order['extra'], len(choices)))]
+            decided = False
+        items[payer] = {
+            'payer': payer,
+            'email': order['email'],
+            'choices': list(order['choices']),
+            'people': people,
+            'decided': decided,
+            'kind': 'short',
+            'named': list(order['names']),
+            'extra': order['extra'],
+            'tickets': order['tickets'],
+        }
+    used = {utils._key(name) for name in items}
+    for key, rows in saved.items():
+        if key in used:
+            continue
+        payer = utils._person_name(rows[0]['Payer'])
+        people = []
+        for row in rows:
+            name = utils._person_name(row['Person'])
+            if not name:
+                continue
+            people.append({'name': name, 'choice': row['Choice']})
+        if not payer or not people:
+            continue
+        items[payer] = {
+            'payer': payer,
+            'email': '',
+            'choices': [person['choice'] for person in people if person['choice']],
+            'people': people,
+            'decided': True,
+            'kind': 'added',
+            'named': [],
+            'extra': 0,
         }
     return items
+
+
+def _short_order_issues(book):
+    """One entry per payer whose orders paid for more tickets than they name people."""
+    found = {}
+    for order in book.short_orders():
+        payer = utils._person_name(order['payer'])
+        if not payer:
+            continue
+        key = utils._key(payer)
+        if key not in found:
+            found[key] = dict(order, payer=payer, names=list(order['names']), choices=list(order['choices']))
+            continue
+        merged = found[key]
+        merged['tickets'] += order['tickets']
+        merged['extra'] += order['extra']
+        merged['names'] += [name for name in order['names'] if name not in merged['names']]
+        merged['choices'] += [choice for choice in order['choices'] if choice not in merged['choices']]
+    return list(found.values())
+
+
+def _short_payers(missing):
+    return {utils._key(payer) for payer, item in missing.items() if item.get('kind') == 'short'}
 
 
 def _build_names(book, loaded):
@@ -433,6 +674,17 @@ def _build_names(book, loaded):
             'payer': utils._person_name(issue['payer']),
             'name': name,
             'decided': decided,
+        }
+    # A full name written in Cheddar Up can also be corrected here.
+    for key, correct in saved.items():
+        if key in items or not correct or key not in book.by_key:
+            continue
+        written = book.by_key[key]
+        items[key] = {
+            'written': written,
+            'payer': '',
+            'name': utils._person_name(correct),
+            'decided': True,
         }
     return items
 
@@ -475,7 +727,7 @@ def _build_simple_conflicts(conflicts, rows, value_header):
     return items
 
 
-def _build_unclaimed(book, loaded):
+def _build_unclaimed(book, loaded, skip=()):
     saved = {}
     for row in loaded.get('unclaimed', []):
         saved.setdefault(utils._key(row['Payer']), []).append(row)
@@ -483,6 +735,9 @@ def _build_unclaimed(book, loaded):
     for issue in book.unclaimed_choices:
         payer = issue['payer']
         key = utils._key(payer)
+        if key in skip:
+            # The Missing attendees question for this order already asks for these meals.
+            continue
         if key in items:
             for choice in issue['choices']:
                 if choice not in [row['choice'] for row in items[key]['rows']]:
@@ -547,6 +802,23 @@ def _build_seatmates(book, loaded):
         else:
             item = _seatmate_guess(book, raw, grouped[raw], [])
         items[raw] = item
+    for raw, row in saved.items():
+        if raw in items:
+            continue
+        sit_with = _split_names(row['Sit with'])
+        skip = _is_yes(row['Skip'])
+        if not raw and not sit_with and not skip:
+            continue
+        items[raw] = {
+            'raw': raw,
+            'asked_by': [],
+            'sit_with': sit_with,
+            'skip': skip,
+            'parts': [],
+            'decided': True,
+            'touched': True,
+            'from_file': True,
+        }
     return items
 
 
@@ -734,6 +1006,77 @@ def _pair_rows(state, previous):
         if key not in seen:
             rows.append((row['Kind'], row['Left as written'], row['Right as written'], row['Left guests'], row['Right guests'], row['Skip']))
     return rows
+
+
+def _managed_sheet_titles():
+    titles = {'Read me'}
+    titles.update(title for title, _headers in _SHEETS.values())
+    return titles
+
+
+def _extra_column_snapshot(path):
+    """Extra columns on known sheets, keyed so a later save can write them back."""
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        workbook = load_workbook(path, data_only=True)
+    except (OSError, PermissionError, ValueError):
+        return {}
+    try:
+        return _read_extra_columns(workbook)
+    finally:
+        workbook.close()
+
+
+def _read_extra_columns(workbook):
+    found = {}
+    for _key, (title, headers) in _SHEETS.items():
+        if title not in workbook.sheetnames:
+            continue
+        rows = workbook[title].iter_rows(values_only=True)
+        header = [utils._as_text(cell) for cell in next(rows, [])]
+        extra_headers = [name for name in header if name and name not in headers]
+        index = {name: position for position, name in enumerate(header)}
+        if not extra_headers or any(name not in index for name in headers):
+            continue
+        stored = []
+        for row in rows:
+            key_vals = tuple(_cell(row, index[name]) for name in headers)
+            extra_vals = tuple(_cell(row, index[name]) for name in extra_headers)
+            if any(key_vals) or any(extra_vals):
+                stored.append((key_vals, extra_vals))
+        found[title] = (extra_headers, stored)
+    return found
+
+
+def _unknown_sheet_snapshot(path):
+    """Sheets this program does not manage, such as a Revision log."""
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        workbook = load_workbook(path)
+    except (OSError, PermissionError, ValueError):
+        return []
+    try:
+        return _read_unknown_sheets(workbook)
+    finally:
+        workbook.close()
+
+
+def _read_unknown_sheets(workbook):
+    found = []
+    known = _managed_sheet_titles()
+    for title in workbook.sheetnames:
+        if title in known:
+            continue
+        worksheet = workbook[title]
+        rows = [list(row) for row in worksheet.iter_rows(values_only=True)]
+        widths = {
+            letter: dim.width
+            for letter, dim in worksheet.column_dimensions.items()
+        }
+        found.append((title, rows, widths, worksheet.freeze_panes))
+    return found
 
 
 def _cell(row, index):
